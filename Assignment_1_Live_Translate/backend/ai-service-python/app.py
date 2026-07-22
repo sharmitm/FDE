@@ -14,6 +14,7 @@ TODOs so the widget lights up. Run:
     cp .env.example .env          # then add your API key
     uvicorn app:app --reload --port 8000
 """
+import asyncio
 import os
 import time
 
@@ -29,6 +30,9 @@ load_dotenv()
 
 MODEL = os.getenv("MODEL", "claude-sonnet-5")
 DB_PATH = os.getenv("TRANSLATION_DB_PATH", "translations.db")
+# Max concurrent LLM calls per /translate/batch request. Lower this (e.g. 4)
+# if your provider tier throws 429 rate limits on large cold pages.
+BATCH_CONCURRENCY = int(os.getenv("BATCH_CONCURRENCY", "8"))
 
 app = FastAPI(title="FDE Live Translate — AI Service")
 log = get_logger("ai-service")
@@ -98,9 +102,18 @@ async def translate(body: TranslateIn, request: Request):
 async def translate_batch(body: BatchIn, request: Request):
     request_id = request.headers.get("x-request-id")
     t0 = time.perf_counter()
-    results = []
-    for t in body.texts:
-        results.append(await translate_one(t, body.target))
+
+    # Translate the batch concurrently (bounded) so a cold page with many nodes
+    # doesn't serialize into one-LLM-call-at-a-time. asyncio.gather preserves
+    # input order, so results still line up with body.texts. Cache hits return
+    # instantly and never occupy a slot for long.
+    sem = asyncio.Semaphore(BATCH_CONCURRENCY)
+
+    async def _one(text: str) -> dict:
+        async with sem:
+            return await translate_one(text, body.target)
+
+    results = await asyncio.gather(*[_one(t) for t in body.texts])
     latency = int((time.perf_counter() - t0) * 1000)
     hits = sum(1 for r in results if r["cached"])
     log.info(
