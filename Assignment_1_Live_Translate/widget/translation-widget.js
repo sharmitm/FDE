@@ -31,6 +31,8 @@
       API_URL: "http://localhost:8787", // your Node gateway
       TARGET: "es-MX", // Mexican Spanish
       BATCH_SIZE: 40, // nodes per /translate/batch call
+      BATCH_CONCURRENCY: 4, // batches in flight at once (was 1 — fully serial)
+      OBSERVE_DEBOUNCE_MS: 400, // settle time before translating lazy-loaded nodes
     },
     window.FDE_CONFIG || {}
   );
@@ -49,6 +51,14 @@
   let panelOpen = false;
   let busy = false;
   const originalText = new Map(); // textNode -> original string (for Restore)
+
+  // Live-content state. The initial pass only ever sees the DOM as it exists at
+  // click time; sites like homedepot.com lazy-render below-the-fold sections on
+  // scroll, so without an observer everything mounted later stays in English.
+  let observer = null; // MutationObserver, active only while the page is translated
+  let pendingNodes = []; // text nodes seen by the observer, awaiting a debounced flush
+  let flushTimer = null;
+  const totals = { chunks: 0, hits: 0, ms: 0 }; // cumulative across initial pass + observer
 
   // ---- icons (Tabler glyphs — no emoji, no hand-drawn paths) --------------
   const ICON_LANG =
@@ -198,6 +208,53 @@
     if (open) refreshBackendHint();
   }
 
+  /**
+   * Translate a list of text nodes. Batches are dispatched with bounded
+   * concurrency (CONFIG.BATCH_CONCURRENCY) rather than strictly one at a time —
+   * the backend already parallelizes *within* a batch, so serializing here
+   * throttled the whole pipeline to one in-flight request.
+   * Returns cumulative { chunks, hits, ms } for the nodes it actually sent.
+   */
+  async function translateNodes(nodes, label) {
+    const fresh = nodes.filter((n) => n.nodeValue && n.nodeValue.trim() && !originalText.has(n));
+    if (!fresh.length) return { chunks: 0, hits: 0, ms: 0 };
+
+    const batches = [];
+    for (let i = 0; i < fresh.length; i += CONFIG.BATCH_SIZE) {
+      batches.push(fresh.slice(i, i + CONFIG.BATCH_SIZE));
+    }
+
+    let hits = 0,
+      ms = 0,
+      done = 0,
+      cursor = 0;
+
+    async function worker() {
+      while (cursor < batches.length) {
+        const slice = batches[cursor++];
+        const texts = slice.map((n) => n.nodeValue.trim());
+        const r = await postJSON("/translate/batch", { texts, target: CONFIG.TARGET });
+        const results = r.results || [];
+        if (typeof r.latencyMs === "number") ms += r.latencyMs;
+        slice.forEach((n, j) => {
+          const res = results[j];
+          if (!res) return;
+          if (res.cached) hits++;
+          // Snapshot the English before overwriting, so Restore is lossless
+          // even for nodes discovered later by the observer.
+          if (!originalText.has(n)) originalText.set(n, n.nodeValue);
+          n.nodeValue = res.translated;
+        });
+        done += slice.length;
+        setStatus(`${label} ${done}/${fresh.length}`);
+      }
+    }
+
+    const lanes = Math.min(CONFIG.BATCH_CONCURRENCY, batches.length);
+    await Promise.all(Array.from({ length: lanes }, () => worker()));
+    return { chunks: fresh.length, hits, ms };
+  }
+
   async function translatePage() {
     if (busy) return;
     setPanel(true);
@@ -209,27 +266,18 @@
     busy = true;
     pageBtn.disabled = true;
     badges.innerHTML = "";
-    let hits = 0,
-      totalMs = 0;
+    totals.chunks = totals.hits = totals.ms = 0;
     setStatus(`Translating page… (${nodes.length} text chunks)`);
     try {
-      for (let i = 0; i < nodes.length; i += CONFIG.BATCH_SIZE) {
-        const slice = nodes.slice(i, i + CONFIG.BATCH_SIZE);
-        const texts = slice.map((n) => n.nodeValue.trim());
-        const r = await postJSON("/translate/batch", { texts, target: CONFIG.TARGET });
-        const results = r.results || [];
-        if (typeof r.latencyMs === "number") totalMs += r.latencyMs;
-        slice.forEach((n, j) => {
-          const res = results[j];
-          if (!res) return;
-          if (res.cached) hits++;
-          if (!originalText.has(n)) originalText.set(n, n.nodeValue);
-          n.nodeValue = res.translated;
-        });
-        setStatus(`Translating page… ${Math.min(i + CONFIG.BATCH_SIZE, nodes.length)}/${nodes.length}`);
-      }
-      renderSummary(nodes.length, hits, totalMs);
+      const r = await translateNodes(nodes, "Translating page…");
+      totals.chunks += r.chunks;
+      totals.hits += r.hits;
+      totals.ms += r.ms;
+      renderSummary(totals.chunks, totals.hits, totals.ms);
       setStatus(`Page translated. Click "Restore page" to undo.`);
+      // Keep translating whatever the site mounts from here on (infinite
+      // scroll, carousels, below-the-fold sections) until Restore.
+      startObserver();
     } catch (err) {
       handleError(err);
     } finally {
@@ -238,11 +286,63 @@
     }
   }
 
+  // ---- live content (lazy-load / infinite scroll) -------------------------
+  function startObserver() {
+    if (observer) return;
+    // childList+subtree only — deliberately NOT characterData, so the widget's
+    // own nodeValue writes don't re-trigger the observer into a loop.
+    observer = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const added of m.addedNodes) collectFrom(added, pendingNodes);
+      }
+      if (pendingNodes.length) scheduleFlush();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function stopObserver() {
+    if (observer) observer.disconnect();
+    observer = null;
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    pendingNodes = [];
+  }
+
+  function scheduleFlush() {
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(flushPending, CONFIG.OBSERVE_DEBOUNCE_MS);
+  }
+
+  async function flushPending() {
+    if (!observer) return; // restored while we were waiting
+    if (busy) return scheduleFlush(); // don't overlap the initial pass
+    const batchNodes = pendingNodes;
+    pendingNodes = [];
+    if (!batchNodes.length) return;
+    busy = true;
+    try {
+      const r = await translateNodes(batchNodes, "Translating new content…");
+      if (r.chunks) {
+        totals.chunks += r.chunks;
+        totals.hits += r.hits;
+        totals.ms += r.ms;
+        renderSummary(totals.chunks, totals.hits, totals.ms);
+        setStatus(`Page translated (+${r.chunks} new). Click "Restore page" to undo.`);
+      }
+    } catch (err) {
+      handleError(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   function restorePage() {
+    stopObserver(); // stop translating new content once the user opts out
     originalText.forEach((orig, node) => {
       node.nodeValue = orig;
     });
     originalText.clear();
+    totals.chunks = totals.hits = totals.ms = 0;
     badges.innerHTML = "";
     setStatus("Page restored to English.");
   }
@@ -260,20 +360,39 @@
   }
 
   // ---- helpers ------------------------------------------------------------
-  function collectTextNodes() {
-    const skip = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "CODE", "PRE"]);
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+  const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "CODE", "PRE"]);
+
+  /** Single source of truth for "is this text node translatable?". */
+  function acceptText(node) {
+    if (!node.nodeValue || !node.nodeValue.trim()) return false;
+    const p = node.parentElement;
+    if (!p || SKIP_TAGS.has(p.tagName)) return false;
+    if (p.closest(".fde-panel,.fde-fab")) return false; // never translate our own UI
+    if (originalText.has(node)) return false; // already translated
+    return true;
+  }
+
+  /** Collect translatable text nodes from an arbitrary subtree into `out`. */
+  function collectFrom(root, out) {
+    if (!root) return;
+    if (root.nodeType === Node.TEXT_NODE) {
+      if (acceptText(root)) out.push(root);
+      return;
+    }
+    if (root.nodeType !== Node.ELEMENT_NODE) return;
+    if (root.closest && root.closest(".fde-panel,.fde-fab")) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
-        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-        const p = node.parentElement;
-        if (!p || skip.has(p.tagName)) return NodeFilter.FILTER_REJECT;
-        if (p.closest(".fde-panel,.fde-fab")) return NodeFilter.FILTER_REJECT; // never translate our own UI
-        return NodeFilter.FILTER_ACCEPT;
+        return acceptText(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       },
     });
-    const nodes = [];
     let n;
-    while ((n = walker.nextNode())) nodes.push(n);
+    while ((n = walker.nextNode())) out.push(n);
+  }
+
+  function collectTextNodes() {
+    const nodes = [];
+    collectFrom(document.body, nodes);
     return nodes;
   }
 

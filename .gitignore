@@ -1,0 +1,28 @@
+# Secrets — never commit. .env.example files ARE committed (see negation below).
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+.venv/
+venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# SQLite caches — regenerated at runtime
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Logs
+*.log
+
+# Benchmark scratch output (committed results live in benchmark/results/)
+**/_bench.json
+
+# macOS
+.DS_Store

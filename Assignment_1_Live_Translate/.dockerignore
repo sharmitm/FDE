@@ -1,0 +1,11 @@
+# Build context for the gateway is the assignment root (see
+# backend/gateway-node/Dockerfile), so the ignore rules must live here —
+# Docker only reads .dockerignore at the context root.
+**/node_modules/
+**/.env
+**/*.log
+**/__pycache__/
+**/*.pyc
+**/*.db
+.git/
+.venv/

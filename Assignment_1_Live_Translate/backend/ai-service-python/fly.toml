@@ -1,7 +1,7 @@
 # Fly.io config for the Python AI service.
 # Rename `app` to something globally unique before `fly deploy`
 # (e.g. `fly launch --no-deploy` will do this for you).
-app = "fde-live-translate-ai"
+app = "fde-live-translate-ai-sharmitm"
 primary_region = "iad"
 
 [build]
@@ -20,15 +20,15 @@ primary_region = "iad"
   force_https = true
   auto_stop_machines = "stop"
   auto_start_machines = true
-  min_machines_running = 1
+  # 0 so idle machines don't burn trial machine-hours; auto_start wakes them on request
+  min_machines_running = 0
 
-  [http_service.checks]
-    [[http_service.checks]]
-      method = "GET"
-      path = "/health"
-      interval = "15s"
-      timeout = "5s"
-      grace_period = "10s"
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "10s"
 
 [[vm]]
   size = "shared-cpu-1x"

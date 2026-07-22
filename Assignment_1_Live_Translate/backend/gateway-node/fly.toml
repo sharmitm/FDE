@@ -2,30 +2,33 @@
 # Rename `app` to something globally unique before `fly deploy`.
 # Set AI_SERVICE_URL to your deployed Python AI service URL:
 #   fly secrets set AI_SERVICE_URL=https://<your-ai-app>.fly.dev   (or edit [env] below)
-app = "fde-live-translate-gateway"
+app = "fde-live-translate-gateway-sharmitm"
 primary_region = "iad"
 
 [build]
-  dockerfile = "backend/gateway-node/Dockerfile"
+  # Resolved relative to THIS file's directory, not the build context / cwd.
+  # Deploy from the assignment root so `widget/` is in the context:
+  #   fly deploy --config backend/gateway-node/fly.toml
+  dockerfile = "Dockerfile"
 
 [env]
   # Point this at the deployed Python AI service.
-  AI_SERVICE_URL = "https://fde-live-translate-ai.fly.dev"
+  AI_SERVICE_URL = "https://fde-live-translate-ai-sharmitm.fly.dev"
 
 [http_service]
   internal_port = 8787
   force_https = true
   auto_stop_machines = "stop"
   auto_start_machines = true
-  min_machines_running = 1
+  # 0 so idle machines don't burn trial machine-hours; auto_start wakes them on request
+  min_machines_running = 0
 
-  [http_service.checks]
-    [[http_service.checks]]
-      method = "GET"
-      path = "/health"
-      interval = "15s"
-      timeout = "5s"
-      grace_period = "10s"
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "10s"
 
 [[vm]]
   size = "shared-cpu-1x"

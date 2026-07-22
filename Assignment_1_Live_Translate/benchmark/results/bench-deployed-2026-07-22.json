@@ -1,0 +1,21 @@
+{
+  "target": "https://fde-live-translate-gateway-sharmitm.fly.dev",
+  "rounds": 4,
+  "concurrency": 8,
+  "latency": {
+    "miss_p50": 1881.04039549944,
+    "miss_p95": 2670.342154799801,
+    "hit_p50": 560.1618545006204,
+    "hit_p95": 862.667962800333
+  },
+  "hit_rate_pct": 75.0,
+  "error_rate_pct": 0.0,
+  "throughput_rps": 12.81168414114589,
+  "cost": {
+    "per_miss_usd": 0.00015645,
+    "monthly_no_cache_usd": 78.22500000000001,
+    "monthly_cached_usd": 19.556250000000002,
+    "monthly_savings_usd": 58.66875
+  },
+  "sla_pass": false
+}
