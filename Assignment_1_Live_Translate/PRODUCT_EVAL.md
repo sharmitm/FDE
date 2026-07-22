@@ -24,11 +24,15 @@
 > headings, body copy and CTAs, with layout intact and prices/SKUs preserved.
 > The strongest part is the cache: a re-translate of an already-seen page hit
 > 133 of 134 chunks, and the deployed benchmark projects a 75% cost reduction at
-> 500k translations/month. The weakest part is **not the backend at all — it is
-> that the demonstrated page coverage depends on widget modifications the grader
-> will not have in a fresh clone** (§5), and one landing page reported success
-> while leaving visible text in English (§2). Both are honest, reproducible
-> findings rather than polish items.
+> 500k translations/month. Three weaknesses are real rather than cosmetic: the
+> demonstrated page coverage depends on **widget modifications a grader will not
+> have in a fresh clone** (§5); one landing page **reported success while leaving
+> visible text in English** (§2); and the **cache cannot be invalidated** — its
+> key is the input text alone, so a prompt fix reaches new strings only and
+> already-cached entries serve pre-fix output forever, with no endpoint to flush
+> them (§2, §4). The last one is the most consequential for a real deployment:
+> it means quality improvements silently fail to reach exactly the strings that
+> get requested most.
 
 **Rubric score (from `eval/report.json`):** 70 / 70 auto (+ 30 manual)
 
@@ -124,13 +128,27 @@ rendering identically on the live page.
 | Garage Floor Coating | Recubrimiento para piso de garage | n/a | ⚠️ page rendered *cochera* (better es-MX); see §3 |
 | Book an in-home measure | Agenda una medición a domicilio | n/a | ✅✓✓ natural imperative, not literal |
 | Free shipping on orders over $50. | Envío gratis en pedidos mayores a $50. | ✅ `$50.` intact | ✅ |
-| Model # HDX-2048 is $1,299.00 | Model # HDX-2048 cuesta $1,299.00 | ✅ SKU + `$1,299.00` intact | ⚠️ "Model #" left in English |
+| Model# HD-4471 ships free | Modelo HD-4471 con envío gratis | ✅ `HD-4471` intact | ✅ label translated, code verbatim |
+| Item #98231 is on clearance | El artículo n.º 98231 está en liquidación | ✅ `98231` intact | ✅ |
+| SKU 55120 is out of stock | SKU 55120 está agotado | ✅ `SKU 55120` intact | ✅ correctly left as a bare code |
 | Lifetime workmanship warranty | Garantía de por vida en mano de obra | n/a | ✅✓✓ |
 | Certified and insured installers | Instaladores certificados y asegurados | n/a | ✅✓✓ |
 
 Four independent Mexican-vs-Castilian lexical choices (*alfombra*, *vinil*,
 *loseta*, *cochera*) indicate the es-MX instruction is genuinely steering the
 model, not merely producing generic Spanish.
+
+> **Finding — the cache is not invalidated when the prompt changes.** An earlier
+> evaluation pass recorded `Model # HDX-2048 is $1,299.00` →
+> `Model # HDX-2048 cuesta $1,299.00`, leaving the label in English. Commit
+> `212b73a` fixed the prompt, and the last three rows above confirm the fix on
+> fresh input. **However, re-requesting the original string still returns the
+> old translation** (`cached: true`, `latencyMs: 2`) because the entry predates
+> the fix. The cache key is derived from the input text alone, so it carries no
+> notion of which prompt or model version produced the value. Every prompt
+> improvement therefore reaches new strings only, while the highest-traffic
+> strings — the ones most likely already cached — keep serving stale output
+> indefinitely. See fix 3 in [§4](#4-top-fixes-before-shipping).
 
 ## 3. Dimension scorecard
 
@@ -141,6 +159,7 @@ model, not merely producing generic Spanish.
 | Numbers / prices / codes preserved | **Pass** | `$50.`, `$1,299.00`, `HDX-2048`, `(855) 632-7873` all verbatim |
 | Page coverage | **Partial** | Product page fully translated; `/services/` landing page reported success with visible English remaining |
 | Cache effectiveness | **Pass** | 133/134 chunks cached on re-translate; 1848 ms → 2 ms on repeat call; SQLite persisted across restart and redeploy |
+| Cache invalidation | **Fail** | Cache key is the input text alone; a prompt fix (`212b73a`) reaches new strings only, while already-cached entries serve pre-fix output indefinitely and no endpoint exists to clear them |
 | Latency vs SLA | **Pass** | Local gate 5/5 pass; deployed cache-miss p95 2670 ms within 3500 ms budget |
 | Error handling (no silent English) | **Partial** | 0/80 request errors and `400` on bad input; but the landing page reported `Page translated` while text was still English — a success badge over an untranslated page is a silent failure |
 | Resilience on a real site | **Pass** | Survived homedepot.com CSP via the extension path; no console errors, no layout breakage, lossless Restore |
@@ -156,9 +175,15 @@ model, not merely producing generic Spanish.
    while the DOM shows English is worse than reporting partial coverage — verify
    a sample of swapped nodes still hold translated text before declaring done,
    and re-apply if they don't.
-3. **Add `POST /clear-cache`** so the local SLA gate can measure a real cold
-   pass. Right now a warm cache silently turns the miss-latency and cost rows
-   into zeros, which makes the local benchmark unfalsifiable.
+3. **Version the cache key, and add `POST /clear-cache`.** Two problems share
+   one root cause. (a) Because the key is the input text alone, a prompt or
+   model change never reaches already-cached entries — the `Model #` fix in
+   `212b73a` is live for new strings but permanently stale for old ones, with no
+   way to flush them. Include a prompt/model version in the key (or store it
+   alongside each row and treat a mismatch as a miss) so improvements propagate
+   on their own. (b) A warm cache silently turns the local benchmark's
+   miss-latency and cost rows into zeros, making the SLA gate unfalsifiable; a
+   clear-cache endpoint lets it measure a genuine cold pass.
 4. **Normalize term choice across calls.** *Garage Floor Coating* came back as
    *garage* in one call and *cochera* on-page — a glossary or lower temperature
    would keep product taxonomy stable across a catalogue.
