@@ -34,8 +34,11 @@ SYSTEM_PROMPT = (
     "Preserve EXACTLY and unchanged: numbers, prices and currency symbols (e.g. $50, 30%), "
     "measurements, dates, URLs, email addresses, and any product / model / SKU codes. "
     "Keep the original capitalization intent (e.g. a short UI label stays a short label). "
-    "If the input has nothing to translate (already Spanish, only a number, or only a code), "
-    "return it unchanged."
+    "Translate EVERY word — never omit or drop any word. When a label is attached to a code, "
+    "translate the label and keep the code verbatim (e.g. 'Model# HD-4471' → 'Modelo HD-4471', "
+    "'Item #12345' → 'Artículo n.º 12345', 'SKU 12345' → 'SKU 12345'). "
+    "Only return the input unchanged when the ENTIRE input is nothing but a standalone number "
+    "or a bare code with no surrounding words."
 )
 
 # Reuse one async client across requests (reads ANTHROPIC_API_KEY from env).
